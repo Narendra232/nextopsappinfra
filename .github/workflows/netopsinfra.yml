@@ -1,4 +1,3 @@
-
 name: Terraform Production CI-CD
 
 on:
@@ -39,7 +38,7 @@ jobs:
 
       - name: Create PR
         env:
-          GH_TOKEN: ${{ secrets.GH_PR_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
           HEAD_BRANCH: ${{ github.ref_name }}
         run: |
           PR_COUNT=$(gh pr list \
