@@ -7,6 +7,13 @@ terraform {
       version = "5.16.0"
     }
   }
+
+  backend "azurerm" {
+    resource_group_name  = "rg-nextops-tfstate"
+    storage_account_name = "nextopstfstatenk29"
+    container_name       = "qa-tfstate"
+    key                  = "terraform.tfstate"
+  }
 }
 
 provider "azurerm" {
