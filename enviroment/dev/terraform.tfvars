@@ -3,7 +3,7 @@ rgs = {
     name     = "nextops-dev-rg"
     location = "East US"
   }
-  
+
 }
 
 vnets = {

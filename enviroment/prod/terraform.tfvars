@@ -4,7 +4,7 @@ rgs = {
     name     = "nextops-rg-prod"
     location = "East US"
   }
-  
+
 
 }
 storage = {
