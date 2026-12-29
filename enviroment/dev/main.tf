@@ -1,11 +1,3 @@
-resource "azurerm_resource_provider_registration" "keyvault" {
-  name = "Microsoft.KeyVault"
-}
-
-resource "azurerm_resource_provider_registration" "postgresql" {
-  name = "Microsoft.DBforPostgreSQL"
-}
-
 module "resource_group" {
   source = "../../azureresourses/rg"
   rgs    = var.rgs
@@ -36,7 +28,7 @@ module "nic" {
 }
 
 module "keyvault" {
-  depends_on                   = [module.resource_group, azurerm_resource_provider_registration.keyvault]
+  depends_on                   = [module.resource_group]
   source                       = "../../azureresourses/keyvault"
   keyvaults                    = var.keyvaults
   kv_secrets                   = var.kv_secrets
@@ -51,7 +43,7 @@ module "vm" {
 }
 
 module "postgresql" {
-  depends_on         = [module.resource_group, module.keyvault, azurerm_resource_provider_registration.postgresql]
+  depends_on         = [module.resource_group, module.keyvault]
   source             = "../../azureresourses/postgresql"
   postgresql_servers = var.postgresql_servers
 }
