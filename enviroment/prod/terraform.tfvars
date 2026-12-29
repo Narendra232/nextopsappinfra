@@ -2,7 +2,7 @@ rgs = {
 
   nextops-rg-prod = {
     name     = "nextops-rg-prod"
-    location = "East US"
+    location = "Central india"
   }
 
 
@@ -11,7 +11,7 @@ storage = {
   stg1 = {
     name                     = "nextopsstorageaccount123654"
     resource_group_name      = "nextops-rg-prod"
-    location                 = "East US"
+    location                 = "Central india"
     account_tier             = "Standard"
     account_replication_type = "GRS"
   }
@@ -31,7 +31,7 @@ vnets = {
   nextops-vnet = {
     name                = "nextops-vnet"
     address_space       = ["10.0.0.0/16"]
-    location            = "East US"
+    location            = "Central india"
     resource_group_name = "nextops-rg-prod"
   }
 }
@@ -39,21 +39,21 @@ vnets = {
 subnets = {
   nextops-subnet = {
     name                 = "nextops-subnet"
-    location             = "East US"
+    location             = "Central india"
     resource_group_name  = "nextops-rg-prod"
     virtual_network_name = "nextops-vnet"
     address_prefixes     = ["10.0.1.0/24"]
   }
   nextops-subnet2 = {
     name                 = "nextops-subnet2"
-    location             = "East US"
+    location             = "Central india"
     resource_group_name  = "nextops-rg-prod"
     virtual_network_name = "nextops-vnet"
     address_prefixes     = ["10.0.2.0/24"]
   }
   azurebastion = {
     name                 = "AzureBastionSubnet"
-    location             = "East US"
+    location             = "Central india"
     resource_group_name  = "nextops-rg-prod"
     virtual_network_name = "nextops-vnet"
     address_prefixes     = ["10.0.3.0/24"]
@@ -63,7 +63,7 @@ subnets = {
 nics = {
   nic1 = {
     name                          = "nextops-nic"
-    location                      = "East US"
+    location                      = "Central india"
     resource_group_name           = "nextops-rg-prod"
     virtual_network_name          = "nextops-vnet"
     name_ip_configuration         = "ipconfig1"
@@ -75,7 +75,7 @@ nics = {
 ips = {
   ip1 = {
     name                = "nextops-pip1"
-    location            = "East US"
+    location            = "Central india"
     resource_group_name = "nextops-rg-prod"
     allocation_method   = "Dynamic"
   }
@@ -85,7 +85,7 @@ postgresql_servers = {
   psql1 = {
     name                          = "nextopspsql"
     resource_group_name           = "nextops-rg-prod"
-    location                      = "East US"
+    location                      = "Central india"
     version                       = "18"
     administrator_login           = "psqladmin"
     sku_name                      = "B_Standard_B1ms"
