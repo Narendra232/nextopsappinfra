@@ -1,0 +1,665 @@
+trigger:
+  - main
+
+parameters:
+  - name: environment
+    displayName: 'Target Environment'
+    type: string
+    default: dev
+    values:
+      - dev
+      - qa
+      - prod
+
+  - name: runApply
+    displayName: 'Run Terraform Apply after Plan & Security Checks?'
+    type: boolean
+    default: false
+
+  - name: failOnSecurityFindings
+    displayName: 'Fail Pipeline on Security Findings (Hard Gate)?'
+    type: boolean
+    default: false
+
+  - name: enableSnyk
+    displayName: 'Enable Snyk IaC (commercial - requires SNYK_TOKEN)?'
+    type: boolean
+    default: false
+
+  - name: enablePrismaCloud
+    displayName: 'Enable Prisma Cloud IaC (commercial - requires PRISMA_* secrets)?'
+    type: boolean
+    default: false
+
+pool: 'Agent-L1v1'
+
+variables:
+  # Azure DevOps ARM Service Connection (Workload Identity Federation)
+  azureServiceConnection: 'SC-L1'
+  terraformVersion: '1.9.8'
+  tflintVersion: '0.53.0'
+  conftestVersion: '0.56.0'
+  workingDirectory: '$(System.DefaultWorkingDirectory)/enviroment/${{ parameters.environment }}'
+  reportsDir: '$(Build.ArtifactStagingDirectory)/security-reports'
+
+stages:
+  # ============================================================================
+  # Stage 1: Security Scanning (OWASP + tfsec + TFLint)
+  # ============================================================================
+  - stage: Security_Scanning
+    displayName: 'Security Scan (${{ parameters.environment }})'
+    jobs:
+      - job: Security_Scan
+        displayName: 'OWASP IaC & Static Analysis'
+        steps:
+          - checkout: self
+
+          - bash: |
+              set -euo pipefail
+              mkdir -p "$(reportsDir)"
+            displayName: 'Prepare Reports Directory'
+
+          # 1. tfsec (explicitly included; note: upstream merged into Trivy)
+          - bash: |
+              set -euo pipefail
+              export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$PATH"
+
+              if ! command -v tfsec >/dev/null 2>&1; then
+                if [ "$(uname -s)" = "Darwin" ]; then
+                  brew install tfsec
+                else
+                  curl -sSfL https://raw.githubusercontent.com/aquasecurity/tfsec/master/scripts/install_linux.sh | bash
+                fi
+              fi
+              tfsec --version
+
+              SOFT_FLAG=""
+              if [ "${{ parameters.failOnSecurityFindings }}" != "True" ]; then
+                SOFT_FLAG="--soft-fail"
+              fi
+
+              tfsec "$(System.DefaultWorkingDirectory)" \
+                --format sarif \
+                --out "$(reportsDir)/tfsec.sarif" \
+                --soft-fail
+
+              tfsec "$(System.DefaultWorkingDirectory)" \
+                --format default \
+                $SOFT_FLAG
+            displayName: 'Scan with tfsec (Terraform)'
+
+          # 2. Trivy (OWASP Open-Source - successor to tfsec)
+          - bash: |
+              set -euo pipefail
+              export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$PATH"
+
+              if ! command -v trivy >/dev/null 2>&1; then
+                if [ "$(uname -s)" = "Darwin" ]; then
+                  brew install trivy
+                else
+                  sudo apt-get update -qq
+                  sudo apt-get install -y -qq wget apt-transport-https gnupg lsb-release
+                  wget -qO - https://aquasecurity.github.io/trivy-repo/deb/public.key | gpg --dearmor | sudo tee /usr/share/keyrings/trivy.gpg > /dev/null
+                  echo "deb [signed-by=/usr/share/keyrings/trivy.gpg] https://aquasecurity.github.io/trivy-repo/deb generic main" | sudo tee /etc/apt/sources.list.d/trivy.list
+                  sudo apt-get update -qq
+                  sudo apt-get install -y -qq trivy
+                fi
+              fi
+              trivy --version
+
+              EXIT_CODE=0
+              if [ "${{ parameters.failOnSecurityFindings }}" = "True" ]; then
+                EXIT_CODE=1
+              fi
+
+              trivy config "$(System.DefaultWorkingDirectory)" \
+                --format sarif \
+                --output "$(reportsDir)/trivy-iac.sarif" \
+                --exit-code 0
+
+              trivy config "$(System.DefaultWorkingDirectory)" \
+                --severity HIGH,CRITICAL \
+                --format table \
+                --exit-code "$EXIT_CODE"
+            displayName: 'Scan with Trivy (IaC Config)'
+
+          # 3. Checkov (OWASP Open-Source)
+          - bash: |
+              set -euo pipefail
+              export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$PATH"
+
+              if ! command -v checkov >/dev/null 2>&1; then
+                if [ "$(uname -s)" = "Darwin" ]; then
+                  brew install checkov
+                else
+                  python3 -m pip install --quiet --upgrade pip checkov
+                fi
+              fi
+              checkov --version
+
+              SOFT_FLAG=""
+              if [ "${{ parameters.failOnSecurityFindings }}" != "True" ]; then
+                SOFT_FLAG="--soft-fail"
+              fi
+
+              checkov -d "$(System.DefaultWorkingDirectory)" \
+                --framework terraform \
+                --output cli \
+                --output sarif \
+                --output-file-path "console,$(reportsDir)/checkov" \
+                $SOFT_FLAG
+            displayName: 'Scan with Checkov (Terraform)'
+
+          # 4. KICS - Keeping Infrastructure as Code Secure (OWASP Open-Source)
+          - bash: |
+              set -euo pipefail
+              export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$PATH"
+
+              set +e
+              if [ "$(uname -s)" = "Darwin" ] || ! command -v docker >/dev/null 2>&1; then
+                if ! command -v kics >/dev/null 2>&1; then
+                  if [ "$(uname -s)" = "Darwin" ]; then
+                    brew install kics
+                  else
+                    echo "ERROR: Neither kics nor docker is available on this agent."
+                    exit 1
+                  fi
+                fi
+                kics scan \
+                  -p "$(System.DefaultWorkingDirectory)" \
+                  -t Terraform \
+                  --exclude-paths ".git,azure-pipelines.yml,.github,policies" \
+                  -o "$(reportsDir)" \
+                  --report-formats sarif,json \
+                  --output-name kics
+                KICS_EXIT=$?
+              else
+                docker run --rm \
+                  -v "$(System.DefaultWorkingDirectory):/path" \
+                  -v "$(reportsDir):/results" \
+                  checkmarx/kics:latest scan \
+                  -p /path \
+                  -t Terraform \
+                  --exclude-paths ".git,azure-pipelines.yml,.github,policies" \
+                  -o /results \
+                  --report-formats sarif,json \
+                  --output-name kics
+                KICS_EXIT=$?
+              fi
+              set -e
+
+              echo "KICS exited with code: $KICS_EXIT"
+              if [ "${{ parameters.failOnSecurityFindings }}" = "True" ] && [ "$KICS_EXIT" -ne 0 ]; then
+                exit "$KICS_EXIT"
+              fi
+            displayName: 'Scan with KICS (Terraform)'
+
+          # 5. Kubescape (OWASP Open-Source - runs only if K8s manifests exist)
+          - bash: |
+              set -euo pipefail
+              export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$HOME/.kubescape/bin:$PATH"
+
+              K8S_FILES=$(grep -rlE '^apiVersion:' "$(System.DefaultWorkingDirectory)" \
+                --include='*.yaml' --include='*.yml' \
+                --exclude='azure-pipelines.yml' \
+                --exclude-dir='.git' --exclude-dir='.github' --exclude-dir='.terraform' || true)
+
+              if [ -z "$K8S_FILES" ]; then
+                echo "No Kubernetes manifests detected; skipping Kubescape scan."
+                exit 0
+              fi
+
+              if ! command -v kubescape >/dev/null 2>&1; then
+                if [ "$(uname -s)" = "Darwin" ]; then
+                  brew install kubescape
+                else
+                  curl -sSfL https://raw.githubusercontent.com/kubescape/kubescape/master/install.sh | /bin/bash
+                fi
+              fi
+
+              FAIL_ARG=""
+              if [ "${{ parameters.failOnSecurityFindings }}" = "True" ]; then
+                FAIL_ARG="--compliance-threshold 80"
+              fi
+
+              kubescape scan "$(System.DefaultWorkingDirectory)" \
+                --format sarif \
+                --output "$(reportsDir)/kubescape.sarif" \
+                $FAIL_ARG
+            displayName: 'Scan with Kubescape (Conditional - K8s Manifests)'
+
+          # 6. TFLint (Terraform Linter & Best Practices)
+          - bash: |
+              set -euo pipefail
+              export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$PATH"
+
+              if ! command -v tflint >/dev/null 2>&1; then
+                if [ "$(uname -s)" = "Darwin" ]; then
+                  ARCH="arm64"
+                  if [ "$(uname -m)" != "arm64" ]; then
+                    ARCH="amd64"
+                  fi
+                  curl -sSfL "https://github.com/terraform-linters/tflint/releases/download/v$(tflintVersion)/tflint_darwin_${ARCH}.zip" -o /tmp/tflint.zip
+                  unzip -qo /tmp/tflint.zip -d /tmp
+                  mv /tmp/tflint /opt/homebrew/bin/tflint
+                  chmod +x /opt/homebrew/bin/tflint
+                  rm -f /tmp/tflint.zip
+                else
+                  curl -sSfL "https://github.com/terraform-linters/tflint/releases/download/v$(tflintVersion)/tflint_linux_amd64.zip" -o /tmp/tflint.zip
+                  unzip -qo /tmp/tflint.zip -d /tmp
+                  sudo mv /tmp/tflint /usr/local/bin/tflint
+                  rm -f /tmp/tflint.zip
+                fi
+              fi
+              tflint --version
+
+              set +e
+              tflint --recursive --chdir="$(System.DefaultWorkingDirectory)" --format=sarif > "$(reportsDir)/tflint.sarif"
+              TFLINT_EXIT=$?
+              tflint --recursive --chdir="$(System.DefaultWorkingDirectory)" --format=compact
+              set -e
+
+              if [ "${{ parameters.failOnSecurityFindings }}" = "True" ] && [ "$TFLINT_EXIT" -ne 0 ]; then
+                exit "$TFLINT_EXIT"
+              fi
+            displayName: 'Lint with TFLint'
+
+          # 7. Snyk IaC (OWASP Commercial - optional)
+          - ${{ if eq(parameters.enableSnyk, true) }}:
+              - bash: |
+                  set -euo pipefail
+                  export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$PATH"
+
+                  if [ -z "${SNYK_TOKEN:-}" ]; then
+                    echo "ERROR: SNYK_TOKEN secret variable is not set."
+                    exit 1
+                  fi
+
+                  if ! command -v snyk >/dev/null 2>&1; then
+                    if [ "$(uname -s)" = "Darwin" ]; then
+                      curl -sSfL https://static.snyk.io/cli/latest/snyk-macos-arm64 -o /tmp/snyk
+                      chmod +x /tmp/snyk
+                      mv /tmp/snyk /opt/homebrew/bin/snyk
+                    else
+                      curl -sSfL https://static.snyk.io/cli/latest/snyk-linux -o /tmp/snyk
+                      chmod +x /tmp/snyk
+                      sudo mv /tmp/snyk /usr/local/bin/snyk
+                    fi
+                  fi
+                  snyk --version
+
+                  set +e
+                  snyk iac test "$(System.DefaultWorkingDirectory)" \
+                    --sarif-file-output="$(reportsDir)/snyk-iac.sarif"
+                  SNYK_EXIT=$?
+                  set -e
+
+                  if [ "${{ parameters.failOnSecurityFindings }}" = "True" ] && [ "$SNYK_EXIT" -ne 0 ]; then
+                    exit "$SNYK_EXIT"
+                  fi
+                displayName: 'Scan with Snyk IaC (Commercial)'
+                env:
+                  SNYK_TOKEN: $(SNYK_TOKEN)
+
+          # 8. Prisma Cloud IaC Security (OWASP Commercial - optional, via Checkov integration)
+          - ${{ if eq(parameters.enablePrismaCloud, true) }}:
+              - bash: |
+                  set -euo pipefail
+                  export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$PATH"
+
+                  if [ -z "${PRISMA_API_URL:-}" ] || [ -z "${PRISMA_ACCESS_KEY:-}" ] || [ -z "${PRISMA_SECRET_KEY:-}" ]; then
+                    echo "ERROR: PRISMA_API_URL, PRISMA_ACCESS_KEY, and PRISMA_SECRET_KEY must be set."
+                    exit 1
+                  fi
+
+                  if ! command -v checkov >/dev/null 2>&1; then
+                    if [ "$(uname -s)" = "Darwin" ]; then
+                      brew install checkov
+                    else
+                      python3 -m pip install --quiet checkov
+                    fi
+                  fi
+
+                  SOFT_FLAG=""
+                  if [ "${{ parameters.failOnSecurityFindings }}" != "True" ]; then
+                    SOFT_FLAG="--soft-fail"
+                  fi
+
+                  checkov -d "$(System.DefaultWorkingDirectory)" \
+                    --framework terraform \
+                    --bc-api-key "${PRISMA_ACCESS_KEY}::${PRISMA_SECRET_KEY}" \
+                    --repo-id "Narendra232/nextopsappinfra" \
+                    --output cli \
+                    --output sarif \
+                    --output-file-path "console,$(reportsDir)/prisma-cloud" \
+                    $SOFT_FLAG
+                displayName: 'Scan with Prisma Cloud IaC (Commercial)'
+                env:
+                  PRISMA_API_URL: $(PRISMA_API_URL)
+                  PRISMA_ACCESS_KEY: $(PRISMA_ACCESS_KEY)
+                  PRISMA_SECRET_KEY: $(PRISMA_SECRET_KEY)
+
+          # Publish reports as pipeline artifacts and CodeAnalysisLogs (SARIF tab)
+          - task: PublishPipelineArtifact@1
+            displayName: 'Publish Security Scan Reports'
+            condition: always()
+            inputs:
+              targetPath: '$(reportsDir)'
+              artifact: 'security-reports-${{ parameters.environment }}'
+
+          - task: PublishBuildArtifacts@1
+            displayName: 'Publish SARIF Logs (CodeAnalysisLogs)'
+            condition: always()
+            inputs:
+              PathtoPublish: '$(reportsDir)'
+              ArtifactName: 'CodeAnalysisLogs'
+
+  # ============================================================================
+  # Stage 2: Terraform Init
+  # ============================================================================
+  - stage: Terraform_Init
+    displayName: 'Terraform Init (${{ parameters.environment }})'
+    dependsOn: Security_Scanning
+    jobs:
+      - job: Init
+        displayName: 'Terraform Init'
+        steps:
+          - checkout: self
+
+          - bash: |
+              set -euo pipefail
+              export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$PATH"
+
+              if ! command -v terraform >/dev/null 2>&1; then
+                if [ "$(uname -s)" = "Darwin" ]; then
+                  brew tap hashicorp/tap && brew install hashicorp/tap/terraform
+                else
+                  curl -sSfL "https://releases.hashicorp.com/terraform/$(terraformVersion)/terraform_$(terraformVersion)_linux_amd64.zip" -o /tmp/terraform.zip
+                  unzip -qo /tmp/terraform.zip -d /tmp
+                  sudo mv /tmp/terraform /usr/local/bin/terraform
+                  rm -f /tmp/terraform.zip
+                fi
+              fi
+              terraform version
+            displayName: 'Ensure Terraform is Installed'
+
+          - task: AzureCLI@2
+            displayName: 'Terraform Init'
+            retryCountOnTaskFailure: 2
+            inputs:
+              azureSubscription: '$(azureServiceConnection)'
+              scriptType: bash
+              scriptLocation: inlineScript
+              addSpnToEnvironment: true
+              inlineScript: |
+                set -euo pipefail
+                export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$PATH"
+                export ARM_CLIENT_ID="$servicePrincipalId"
+                export ARM_TENANT_ID="$tenantId"
+                export ARM_SUBSCRIPTION_ID="${ARM_SUBSCRIPTION_ID:-$(az account show --query id -o tsv)}"
+                if [ -n "${idToken:-}" ]; then
+                  export ARM_OIDC_TOKEN="$idToken"
+                  export ARM_USE_OIDC=true
+                elif [ -n "${servicePrincipalKey:-}" ]; then
+                  export ARM_CLIENT_SECRET="$servicePrincipalKey"
+                fi
+
+                cd "$(workingDirectory)"
+                terraform init -input=false
+
+  # ============================================================================
+  # Stage 3: Terraform Validate
+  # ============================================================================
+  - stage: Terraform_Validate
+    displayName: 'Terraform Validate (${{ parameters.environment }})'
+    dependsOn: Terraform_Init
+    jobs:
+      - job: Validate
+        displayName: 'Terraform Format & Validate'
+        steps:
+          - checkout: self
+
+          - bash: |
+              set -euo pipefail
+              export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$PATH"
+
+              if ! command -v terraform >/dev/null 2>&1; then
+                if [ "$(uname -s)" = "Darwin" ]; then
+                  brew tap hashicorp/tap && brew install hashicorp/tap/terraform
+                else
+                  curl -sSfL "https://releases.hashicorp.com/terraform/$(terraformVersion)/terraform_$(terraformVersion)_linux_amd64.zip" -o /tmp/terraform.zip
+                  unzip -qo /tmp/terraform.zip -d /tmp
+                  sudo mv /tmp/terraform /usr/local/bin/terraform
+                  rm -f /tmp/terraform.zip
+                fi
+              fi
+              terraform version
+            displayName: 'Ensure Terraform is Installed'
+
+          - bash: |
+              set -euo pipefail
+              export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$PATH"
+              terraform fmt -check -recursive "$(System.DefaultWorkingDirectory)"
+            displayName: 'Terraform Format Check'
+
+          - bash: |
+              set -euo pipefail
+              export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$PATH"
+              cd "$(workingDirectory)"
+              terraform init -backend=false -input=false
+            displayName: 'Terraform Init (for Validate)'
+
+          - bash: |
+              set -euo pipefail
+              export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$PATH"
+              cd "$(workingDirectory)"
+              terraform validate
+            displayName: 'Terraform Validate'
+
+  # ============================================================================
+  # Stage 4: Terraform Plan & OPA/Conftest Policy Check
+  # ============================================================================
+  - stage: Terraform_Plan
+    displayName: 'Terraform Plan (${{ parameters.environment }})'
+    dependsOn: Terraform_Validate
+    jobs:
+      - job: Plan_And_Conftest
+        displayName: 'Plan & OPA/Conftest Check'
+        steps:
+          - checkout: self
+
+          - bash: |
+              set -euo pipefail
+              export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$PATH"
+
+              if ! command -v terraform >/dev/null 2>&1; then
+                if [ "$(uname -s)" = "Darwin" ]; then
+                  brew tap hashicorp/tap && brew install hashicorp/tap/terraform
+                else
+                  curl -sSfL "https://releases.hashicorp.com/terraform/$(terraformVersion)/terraform_$(terraformVersion)_linux_amd64.zip" -o /tmp/terraform.zip
+                  unzip -qo /tmp/terraform.zip -d /tmp
+                  sudo mv /tmp/terraform /usr/local/bin/terraform
+                  rm -f /tmp/terraform.zip
+                fi
+              fi
+
+              if ! command -v conftest >/dev/null 2>&1; then
+                if [ "$(uname -s)" = "Darwin" ]; then
+                  brew install conftest
+                else
+                  curl -sSfL "https://github.com/open-policy-agent/conftest/releases/download/v$(conftestVersion)/conftest_$(conftestVersion)_Linux_x86_64.tar.gz" -o /tmp/conftest.tar.gz
+                  tar xzf /tmp/conftest.tar.gz -C /tmp conftest
+                  sudo mv /tmp/conftest /usr/local/bin/conftest
+                  rm -f /tmp/conftest.tar.gz
+                fi
+              fi
+
+              terraform version
+              conftest --version
+            displayName: 'Ensure Terraform & Conftest (OPA) are Installed'
+
+          - task: AzureCLI@2
+            displayName: 'Terraform Init & Plan'
+            retryCountOnTaskFailure: 2
+            inputs:
+              azureSubscription: '$(azureServiceConnection)'
+              scriptType: bash
+              scriptLocation: inlineScript
+              addSpnToEnvironment: true
+              inlineScript: |
+                set -euo pipefail
+                export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$PATH"
+                export ARM_CLIENT_ID="$servicePrincipalId"
+                export ARM_TENANT_ID="$tenantId"
+                export ARM_SUBSCRIPTION_ID="${ARM_SUBSCRIPTION_ID:-$(az account show --query id -o tsv)}"
+                if [ -n "${idToken:-}" ]; then
+                  export ARM_OIDC_TOKEN="$idToken"
+                  export ARM_USE_OIDC=true
+                elif [ -n "${servicePrincipalKey:-}" ]; then
+                  export ARM_CLIENT_SECRET="$servicePrincipalKey"
+                fi
+
+                mkdir -p "$(Build.ArtifactStagingDirectory)/plan"
+                cd "$(workingDirectory)"
+
+                terraform init -input=false
+
+                if [ -n "${SSH_OVERRIDE:-}" ] && [[ "${SSH_OVERRIDE}" != '$('* ]]; then
+                  terraform plan -input=false -var="ssh_source_address_prefix=${SSH_OVERRIDE}" -out=tfplan
+                else
+                  terraform plan -input=false -out=tfplan
+                fi
+                terraform show -json tfplan > tfplan.json
+
+                cp tfplan tfplan.json "$(Build.ArtifactStagingDirectory)/plan/"
+            env:
+              SSH_OVERRIDE: $(sshSourceAddressPrefix)
+
+          # 9. OPA / Conftest (OWASP Open-Source - scans evaluated Terraform plan JSON)
+          - bash: |
+              set -euo pipefail
+              export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$PATH"
+              mkdir -p "$(reportsDir)"
+
+              set +e
+              conftest test "$(Build.ArtifactStagingDirectory)/plan/tfplan.json" \
+                --policy "$(System.DefaultWorkingDirectory)/policies/terraform" \
+                --output json > "$(reportsDir)/conftest-opa.json"
+              CONFTEST_EXIT=$?
+              echo "##vso[task.setvariable variable=opaReportReady]true"
+              conftest test "$(Build.ArtifactStagingDirectory)/plan/tfplan.json" \
+                --policy "$(System.DefaultWorkingDirectory)/policies/terraform"
+              set -e
+
+              if [ "${{ parameters.failOnSecurityFindings }}" = "True" ] && [ "$CONFTEST_EXIT" -ne 0 ]; then
+                exit "$CONFTEST_EXIT"
+              fi
+            displayName: 'Evaluate Plan with OPA / Conftest'
+
+          - task: PublishPipelineArtifact@1
+            displayName: 'Publish Terraform Plan Artifact'
+            inputs:
+              targetPath: '$(Build.ArtifactStagingDirectory)/plan'
+              artifact: 'tfplan-${{ parameters.environment }}'
+
+          - task: PublishPipelineArtifact@1
+            displayName: 'Publish OPA/Conftest Report'
+            condition: and(always(), eq(variables['opaReportReady'], 'true'))
+            inputs:
+              targetPath: '$(reportsDir)'
+              artifact: 'opa-report-${{ parameters.environment }}'
+
+  # ============================================================================
+  # Stage 5: Manual Approval Gate before Terraform Apply
+  # ============================================================================
+  - stage: Manual_Approval
+    displayName: 'Manual Approval (${{ parameters.environment }})'
+    dependsOn: Terraform_Plan
+    condition: and(succeeded(), eq('${{ parameters.runApply }}', true))
+    jobs:
+      - job: Wait_For_Approval
+        displayName: 'Approve Terraform Apply'
+        pool: server
+        timeoutInMinutes: 1440
+        steps:
+          - task: ManualValidation@0
+            displayName: 'Manual Approval before Apply'
+            timeoutInMinutes: 1440
+            inputs:
+              instructions: 'Review the Security Scan reports, OPA/Conftest output, and Terraform Plan for "${{ parameters.environment }}". Approve to run terraform apply or Reject to cancel.'
+              onTimeout: 'reject'
+
+  # ============================================================================
+  # Stage 6: Terraform Apply
+  # ============================================================================
+  - stage: Terraform_Apply
+    displayName: 'Terraform Apply (${{ parameters.environment }})'
+    dependsOn: Manual_Approval
+    condition: and(succeeded(), eq('${{ parameters.runApply }}', true))
+    jobs:
+      - deployment: Apply_Terraform
+        displayName: 'Apply Terraform Plan'
+        environment: 'nextops-${{ parameters.environment }}'
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - download: none
+
+                - checkout: self
+                  clean: true
+
+                - task: DownloadPipelineArtifact@2
+                  displayName: 'Download Terraform Plan'
+                  inputs:
+                    artifact: 'tfplan-${{ parameters.environment }}'
+                    path: '$(workingDirectory)'
+
+                - bash: |
+                    set -euo pipefail
+                    export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$PATH"
+
+                    if ! command -v terraform >/dev/null 2>&1; then
+                      if [ "$(uname -s)" = "Darwin" ]; then
+                        brew tap hashicorp/tap && brew install hashicorp/tap/terraform
+                      else
+                        curl -sSfL "https://releases.hashicorp.com/terraform/$(terraformVersion)/terraform_$(terraformVersion)_linux_amd64.zip" -o /tmp/terraform.zip
+                        unzip -qo /tmp/terraform.zip -d /tmp
+                        sudo mv /tmp/terraform /usr/local/bin/terraform
+                        rm -f /tmp/terraform.zip
+                      fi
+                    fi
+                    terraform version
+                  displayName: 'Ensure Terraform is Installed'
+
+                - task: AzureCLI@2
+                  displayName: 'Terraform Init & Apply'
+                  retryCountOnTaskFailure: 2
+                  inputs:
+                    azureSubscription: '$(azureServiceConnection)'
+                    scriptType: bash
+                    scriptLocation: inlineScript
+                    addSpnToEnvironment: true
+                    inlineScript: |
+                      set -euo pipefail
+                      export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$PATH"
+                      export ARM_CLIENT_ID="$servicePrincipalId"
+                      export ARM_TENANT_ID="$tenantId"
+                      export ARM_SUBSCRIPTION_ID="${ARM_SUBSCRIPTION_ID:-$(az account show --query id -o tsv)}"
+                      if [ -n "${idToken:-}" ]; then
+                        export ARM_OIDC_TOKEN="$idToken"
+                        export ARM_USE_OIDC=true
+                      elif [ -n "${servicePrincipalKey:-}" ]; then
+                        export ARM_CLIENT_SECRET="$servicePrincipalKey"
+                      fi
+
+                      cd "$(workingDirectory)"
+                      terraform init -input=false
+
+                      if [ -n "${SSH_OVERRIDE:-}" ] && [[ "${SSH_OVERRIDE}" != '$('* ]]; then
+                        terraform apply -input=false -auto-approve -var="ssh_source_address_prefix=${SSH_OVERRIDE}"
+                      else
+                        terraform apply -input=false -auto-approve
+                      fi
+                  env:
+                    SSH_OVERRIDE: $(sshSourceAddressPrefix)
