@@ -1,7 +1,7 @@
 rgs = {
   rg1 = {
     name     = "nextops-dev-rg"
-    location = "East US"
+    location = "Central india"
   }
   
 }
@@ -10,7 +10,7 @@ vnets = {
   vnet1 = {
     name                = "nextops-dev-vnet"
     address_space       = ["10.0.0.0/16"]
-    location            = "East US"
+    location            = "Central india"
     resource_group_name = "nextops-dev-rg"
   }
 }
@@ -18,21 +18,21 @@ vnets = {
 subnets = {
   subnet1 = {
     name                 = "nextops-dev-subnet1"
-    location             = "East US"
+    location             = "Central india"
     resource_group_name  = "nextops-dev-rg"
     virtual_network_name = "nextops-dev-vnet"
     address_prefixes     = ["10.0.1.0/24"]
   }
   subnet2 = {
     name                 = "nextops-dev-subnet2"
-    location             = "East US"
+    location             = "Central india"
     resource_group_name  = "nextops-dev-rg"
     virtual_network_name = "nextops-dev-vnet"
     address_prefixes     = ["10.0.2.0/24"]
   }
   # azurebastion = {
   #   name                 = "AzureBastionSubnet"
-  #   location             = "East US"
+  #   location             = "Central india"
   #   resource_group_name  = "nextops-dev-rg"
   #   virtual_network_name = "nextops-dev-vnet"
   #   address_prefixes     = ["10.0.3.0/24"]
@@ -42,13 +42,13 @@ subnets = {
 ips = {
   ip1 = {
     name                = "nextops-dev-pip1"
-    location            = "East US"
+    location            = "Central india"
     resource_group_name = "nextops-dev-rg"
     allocation_method   = "Static"
   }
   ip2 = {
     name                = "nextops-dev-pip2"
-    location            = "East US"
+    location            = "Central india"
     resource_group_name = "nextops-dev-rg"
     allocation_method   = "Static"
   }
@@ -57,7 +57,7 @@ ips = {
 nics = {
   nic1 = {
     name                          = "nextops-dev-nic1"
-    location                      = "East US"
+    location                      = "Central india"
     resource_group_name           = "nextops-dev-rg"
     virtual_network_name          = "nextops-dev-vnet"
     name_ip_configuration         = "ipconfig1"
@@ -67,7 +67,7 @@ nics = {
   }
   nic2 = {
     name                          = "nextops-dev-nic2"
-    location                      = "East US"
+    location                      = "Central india"
     resource_group_name           = "nextops-dev-rg"
     virtual_network_name          = "nextops-dev-vnet"
     name_ip_configuration         = "ipconfig1"
@@ -80,7 +80,7 @@ nics = {
 keyvaults = {
   kv1 = {
     name                       = "kv-nextops-dev-01"
-    location                   = "East US"
+    location                   = "Central india"
     resource_group_name        = "nextops-dev-rg"
     sku_name                   = "standard"
     rbac_authorization_enabled = true
@@ -132,7 +132,7 @@ kv_secrets = {
 vms = {
   vm1 = {
     name                       = "nextops-dev-frontend"
-    location                   = "East US"
+    location                   = "Central india"
     resource_group_name        = "nextops-dev-rg"
     size                       = "Standard_D2lds_v6"
     admin_username             = "adminuser"
@@ -146,7 +146,7 @@ vms = {
   }
   vm2 = {
     name                       = "nextops-dev-backend"
-    location                   = "East US"
+    location                   = "Central india"
     resource_group_name        = "nextops-dev-rg"
     size                       = "Standard_D2lds_v6"
     admin_username             = "adminuser"
@@ -164,7 +164,7 @@ postgresql_servers = {
   psql1 = {
     name                               = "nextopspsql"
     resource_group_name                = "nextops-dev-rg"
-    location                           = "East US"
+    location                           = "Central india"
     version                            = "18"
     administrator_login                = "psqladmin"
     key_vault_name                     = "kv-nextops-dev-01"
